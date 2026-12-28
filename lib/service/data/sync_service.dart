@@ -94,6 +94,8 @@ class SyncService {
         return;
       }
 
+      await pushPendingDeletes(userId);
+
       final unsyncedTasks = await _database.getUnsyncedTasks(userId);
 
       for (final task in unsyncedTasks) {
@@ -126,12 +128,28 @@ class SyncService {
     }
   }
 
+  /// Deletes from Firestore the tasks that were deleted while offline.
+  ///
+  /// A failed delete stays queued for the next sync.
+  Future<void> pushPendingDeletes(String userId) async {
+    for (final taskId in await _database.getPendingDeletes(userId)) {
+      try {
+        await _firestore.deleteTask(userId, taskId);
+        await _database.removePendingDelete(taskId);
+      } catch (e) {
+        debugPrint('Pending delete error: $e');
+      }
+    }
+  }
+
   // Firestore'dan local'ga sync
   Future<void> syncFromFirestore(String userId) async {
     try {
       final firestoreTasks = await _firestore.getAllTasks(userId);
+      final pendingDeletes = await _database.getPendingDeletes(userId);
 
       for (var task in firestoreTasks) {
+        if (pendingDeletes.contains(task.id)) continue;
         await _database.insertTask(task.copyWith(isSynced: true));
       }
     } catch (e) {
