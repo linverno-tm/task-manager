@@ -93,9 +93,11 @@ class TaskService {
 
       if (hasInternet) {
         await _firestore.deleteTask(userId, taskId);
+        await _database.deleteTask(taskId);
+      } else {
+        await _database.deleteTaskOffline(userId, taskId);
       }
 
-      await _database.deleteTask(taskId);
       await _notification.cancelNotification(taskId);
 
       return true;
@@ -131,7 +133,12 @@ class TaskService {
       final hasInternet = await _sync.hasInternetConnection();
 
       if (hasInternet) {
-        final tasks = await _firestore.getAllTasks(userId);
+        // Finish offline deletes first, or the deleted tasks would come back.
+        await _sync.pushPendingDeletes(userId);
+        final pendingDeletes = await _database.getPendingDeletes(userId);
+        final tasks = (await _firestore.getAllTasks(
+          userId,
+        )).where((task) => !pendingDeletes.contains(task.id)).toList();
         for (var task in tasks) {
           await _database.insertTask(task.copyWith(isSynced: true));
         }
@@ -193,9 +200,11 @@ class TaskService {
 
       if (hasInternet) {
         await _firestore.clearAllTasks(userId);
+        await _database.clearAllTasks(userId);
+      } else {
+        await _database.clearAllTasksOffline(userId);
       }
 
-      await _database.clearAllTasks(userId);
       await _notification.cancelAllNotifications();
     } catch (e) {
       debugPrint('Clear all tasks error: $e');

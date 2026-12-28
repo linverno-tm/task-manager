@@ -18,7 +18,12 @@ class DatabaseService {
 
   Future<Database> _initDatabase() async {
     String path = join(await getDatabasesPath(), 'todo_app.db');
-    return await openDatabase(path, version: 1, onCreate: _onCreate);
+    return await openDatabase(
+      path,
+      version: 2,
+      onCreate: _onCreate,
+      onUpgrade: _onUpgrade,
+    );
   }
 
   Future<void> _onCreate(Database db, int version) async {
@@ -34,6 +39,24 @@ class DatabaseService {
         priority INTEGER,
         userId TEXT NOT NULL,
         isSynced INTEGER NOT NULL
+      )
+    ''');
+    await _createPendingDeletes(db);
+  }
+
+  Future<void> _onUpgrade(Database db, int oldVersion, int newVersion) async {
+    if (oldVersion < 2) {
+      await _createPendingDeletes(db);
+    }
+  }
+
+  /// Tasks deleted while offline. The row in `tasks` is gone, so without this
+  /// record the next sync would download the task from Firestore again.
+  Future<void> _createPendingDeletes(Database db) async {
+    await db.execute('''
+      CREATE TABLE pending_deletes(
+        taskId TEXT PRIMARY KEY,
+        userId TEXT NOT NULL
       )
     ''');
   }
@@ -94,6 +117,51 @@ class DatabaseService {
   Future<void> deleteTask(String taskId) async {
     final db = await database;
     await db.delete('tasks', where: 'id = ?', whereArgs: [taskId]);
+  }
+
+  /// Deletes a task locally and remembers to delete it from Firestore later.
+  Future<void> deleteTaskOffline(String userId, String taskId) async {
+    final db = await database;
+    await db.transaction((txn) async {
+      await txn.insert('pending_deletes', {
+        'taskId': taskId,
+        'userId': userId,
+      }, conflictAlgorithm: ConflictAlgorithm.replace);
+      await txn.delete('tasks', where: 'id = ?', whereArgs: [taskId]);
+    });
+  }
+
+  /// Clears a user's tasks locally and remembers to delete each one remotely.
+  Future<void> clearAllTasksOffline(String userId) async {
+    final db = await database;
+    await db.transaction((txn) async {
+      await txn.rawInsert(
+        'INSERT OR REPLACE INTO pending_deletes (taskId, userId) '
+        'SELECT id, userId FROM tasks WHERE userId = ?',
+        [userId],
+      );
+      await txn.delete('tasks', where: 'userId = ?', whereArgs: [userId]);
+    });
+  }
+
+  Future<Set<String>> getPendingDeletes(String userId) async {
+    final db = await database;
+    final rows = await db.query(
+      'pending_deletes',
+      columns: ['taskId'],
+      where: 'userId = ?',
+      whereArgs: [userId],
+    );
+    return rows.map((row) => row['taskId'] as String).toSet();
+  }
+
+  Future<void> removePendingDelete(String taskId) async {
+    final db = await database;
+    await db.delete(
+      'pending_deletes',
+      where: 'taskId = ?',
+      whereArgs: [taskId],
+    );
   }
 
   // Sync bo'lmagan tasklar
